@@ -146,8 +146,14 @@ export function Planner() {
     const next = task.status === 'done' ? 'todo' : 'done';
     try {
       await api.updateTask(task._id, next);
-      await Promise.all([planQ.reload(true), refreshDue()]);
-      toast.success(next === 'done' ? 'Task completed & logged to adherence' : 'Marked todo');
+      await Promise.all([planQ.reload(true), catalogQ.reload(true), mvdQ.reload(true), refreshDue()]);
+      toast.success(
+        next === 'done'
+          ? task.itemIds.length > 0
+            ? `Completed & synced ${task.itemIds.length} item(s) across sheets`
+            : 'Task completed'
+          : 'Marked todo & synced sheets',
+      );
     } catch (e) {
       toast.error(errMsg(e));
     }

@@ -319,11 +319,32 @@ describe('API integration: seeds, import, planner fallback, backup/restore', () 
       .expect(201);
     expect(planRes.body.source).toBe('deterministic');
     expect(planRes.body.weeks.length).toBeGreaterThanOrEqual(2);
-    const firstTask = planRes.body.weeks[0].tasks[0];
+    const firstTask = planRes.body.weeks[0].tasks.find((t: any) => t.type === 'solve' && t.itemIds.length > 0);
     expect(firstTask).toBeTruthy();
 
-    // Mark task done
+    // Direction 1: Mark plan task DONE -> all linked items become solved (R1, +3d) in Sheets!
     await agent.patch(`/api/plan/tasks/${firstTask._id}`).send({ status: 'done' }).expect(200);
+    const afterDoneItems = await Item.find({ _id: { $in: firstTask.itemIds } }).lean();
+    expect(afterDoneItems.every((it) => it.revisionStage === 1 && Boolean(it.nextReviewAt))).toBe(true);
+
+    // Unticking plan task back to TODO -> cleanly unticks those freshly solved items in Sheets!
+    await agent.patch(`/api/plan/tasks/${firstTask._id}`).send({ status: 'todo' }).expect(200);
+    const afterUndoItems = await Item.find({ _id: { $in: firstTask.itemIds } }).lean();
+    expect(afterUndoItems.every((it) => it.revisionStage === 0 && it.nextReviewAt === null)).toBe(true);
+
+    // Direction 2: Solving all items directly in Sheets -> automatically ticks the plan task DONE!
+    for (const iid of firstTask.itemIds) {
+      await agent.post(`/api/items/${iid}/solve`).expect(200);
+    }
+    const syncedPlan = await agent.get('/api/plan/active').expect(200);
+    const syncedTask = syncedPlan.body.weeks.flatMap((w: any) => w.tasks).find((t: any) => t._id === firstTask._id);
+    expect(syncedTask.status).toBe('done');
+
+    // Unsolving one item in Sheets -> reverts the plan task back to TODO!
+    await agent.post(`/api/items/${firstTask.itemIds[0]}/unsolve`).expect(200);
+    const revertedPlan = await agent.get('/api/plan/active').expect(200);
+    const revertedTask = revertedPlan.body.weeks.flatMap((w: any) => w.tasks).find((t: any) => t._id === firstTask._id);
+    expect(revertedTask.status).toBe('todo');
 
     // Daily email digest status + HTML/text preview
     const mailSt = await agent.get('/api/notifications/status').expect(200);

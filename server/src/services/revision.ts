@@ -7,7 +7,7 @@
  * - 'forgot':     restarts at stage 1 (+3d), optionally recording mistakeType
  */
 import { Types } from 'mongoose';
-import { DayLog, Item, ReviewLog, type MistakeType, type ReviewAction } from '../models/index.js';
+import { DayLog, Item, ReviewLog, StudyPlan, type MistakeType, type ReviewAction } from '../models/index.js';
 import { addDaysISO } from '../lib/date.js';
 import { HttpError, badRequest, conflict, notFound } from '../lib/errors.js';
 import { getToday } from './settings.js';
@@ -69,7 +69,81 @@ async function transition(
   return updated;
 }
 
-export async function solveItem(id: string, today?: string) {
+/**
+ * Bidirectional sync: when an item is solved, reviewed, practiced, or unsolved anywhere
+ * (Sheets, Solve Workbench, Revision Queue, Today), automatically update matching tasks
+ * in the active StudyPlan so Plan & Sheets never drift out of sync.
+ */
+export async function syncActivePlanForItems(itemIds: string[], today: string): Promise<void> {
+  const cleanIds = [...new Set(itemIds.filter((id) => Types.ObjectId.isValid(id)))];
+  if (cleanIds.length === 0) return;
+
+  const objIds = cleanIds.map((id) => new Types.ObjectId(id));
+  const plan = await StudyPlan.findOne({ status: 'active', 'weeks.tasks.itemIds': { $in: objIds } });
+  if (!plan) return;
+
+  const touchedSet = new Set(cleanIds);
+  const candidateTasks: any[] = [];
+  const allReferencedIds = new Set<string>();
+
+  for (const w of plan.weeks) {
+    for (const t of w.tasks) {
+      if (t.status === 'rolled' || t.status === 'skipped') continue;
+      const tIds = (t.itemIds ?? []).map(String);
+      if (tIds.length === 0) continue;
+      if (tIds.some((id) => touchedSet.has(id))) {
+        candidateTasks.push(t);
+        for (const id of tIds) allReferencedIds.add(id);
+      }
+    }
+  }
+  if (candidateTasks.length === 0) return;
+
+  const docs = await Item.find({ _id: { $in: [...allReferencedIds] } })
+    .select('revisionStage nextReviewAt kind practicedCount targetCount')
+    .lean();
+  const byId = new Map(docs.map((d) => [String(d._id), d]));
+
+  let changed = false;
+  for (const t of candidateTasks) {
+    const tIds: string[] = (t.itemIds ?? []).map(String);
+    const items = tIds.map((id) => byId.get(id)).filter(Boolean) as typeof docs;
+    if (items.length === 0) continue;
+
+    if (t.type === 'solve' || t.type === 'theory') {
+      const allSolved = items.every((it) => it.revisionStage >= 1);
+      if (allSolved && t.status === 'todo') {
+        t.status = 'done';
+        changed = true;
+      } else if (!allSolved && t.status === 'done') {
+        t.status = 'todo';
+        changed = true;
+      }
+    } else if (t.type === 'aptitude') {
+      const allDone = items.every(
+        (it) =>
+          it.revisionStage >= 1 ||
+          (it.kind === 'aptitude-topic' && (it.practicedCount ?? 0) >= (it.targetCount ?? 20)),
+      );
+      if (allDone && t.status === 'todo') {
+        t.status = 'done';
+        changed = true;
+      }
+    } else if (t.type === 'revise' && t.date <= today) {
+      const allReviewed = items.every(
+        (it) => it.revisionStage === 4 || (it.revisionStage >= 1 && Boolean(it.nextReviewAt && it.nextReviewAt > t.date)),
+      );
+      if (allReviewed && t.status === 'todo') {
+        t.status = 'done';
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) await plan.save();
+}
+
+export async function solveItem(id: string, today?: string, opts: { skipPlanSync?: boolean } = {}) {
   const day = today ?? (await getToday());
   const item = await loadItem(id);
   const from = item.revisionStage;
@@ -81,6 +155,7 @@ export async function solveItem(id: string, today?: string) {
     const updated = await transition(id, 4, {}, { solveCount: 1 });
     await log(updated._id, 'SOLVE', 4, 4, day, { note: 'Re-solved a mastered item' });
     await dayInc(day, 'solved');
+    if (!opts.skipPlanSync) await syncActivePlanForItems([id], day).catch(() => {});
     return updated;
   }
   const updated = await transition(
@@ -91,6 +166,7 @@ export async function solveItem(id: string, today?: string) {
   );
   await log(updated._id, 'SOLVE', 0, 1, day);
   await dayInc(day, 'solved');
+  if (!opts.skipPlanSync) await syncActivePlanForItems([id], day).catch(() => {});
   return updated;
 }
 
@@ -98,7 +174,7 @@ export async function reviewItem(
   id: string,
   result: 'remembered' | 'fast' | 'forgot',
   today?: string,
-  opts: { mistakeType?: MistakeType | null; durationSec?: number | null; note?: string } = {},
+  opts: { mistakeType?: MistakeType | null; durationSec?: number | null; note?: string; skipPlanSync?: boolean } = {},
 ) {
   const day = today ?? (await getToday());
   const item = await loadItem(id);
@@ -162,6 +238,7 @@ export async function reviewItem(
       note: `Timed review (${result})`,
     }).catch(() => {});
   }
+  if (!opts.skipPlanSync) await syncActivePlanForItems([id], day).catch(() => {});
   return updated;
 }
 
@@ -184,16 +261,17 @@ export async function needRevision(id: string, today?: string) {
   return updated;
 }
 
-export async function unsolveItem(id: string, today?: string) {
+export async function unsolveItem(id: string, today?: string, opts: { skipPlanSync?: boolean } = {}) {
   const day = today ?? (await getToday());
   const item = await loadItem(id);
   const from = item.revisionStage;
   const updated = await transition(id, from, { revisionStage: 0, nextReviewAt: null });
   await log(updated._id, 'RESET', from, 0, day);
+  if (!opts.skipPlanSync) await syncActivePlanForItems([id], day).catch(() => {});
   return updated;
 }
 
-export async function practiceItem(id: string, count: number, today?: string) {
+export async function practiceItem(id: string, count: number, today?: string, opts: { skipPlanSync?: boolean } = {}) {
   if (!Number.isInteger(count) || count < 1 || count > 500) {
     throw badRequest('count must be an integer between 1 and 500');
   }
@@ -208,6 +286,7 @@ export async function practiceItem(id: string, count: number, today?: string) {
   );
   await log(updated!._id, 'PRACTICE', item.revisionStage, item.revisionStage, day, { note: `+${count}` });
   await dayInc(day, 'practiced', count);
+  if (!opts.skipPlanSync) await syncActivePlanForItems([id], day).catch(() => {});
   return updated!;
 }
 

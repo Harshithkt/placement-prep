@@ -116,8 +116,14 @@ export function Dashboard() {
     const next = task.status === 'done' ? 'todo' : 'done';
     try {
       await api.updateTask(task._id, next);
-      toast.success(next === 'done' ? 'Task completed' : 'Marked todo');
-      await Promise.all([dashQ.reload(true), refreshDue()]);
+      toast.success(
+        next === 'done'
+          ? task.itemIds.length > 0
+            ? `Completed & synced ${task.itemIds.length} item(s) across sheets`
+            : 'Task completed'
+          : 'Marked todo & synced sheets',
+      );
+      await Promise.all([dashQ.reload(true), statsQ.reload(true), refreshDue()]);
     } catch (e) {
       toast.error(errMsg(e));
     }

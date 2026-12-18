@@ -6,7 +6,14 @@ import { addDaysISO, diffDaysISO, isISODate, isWeekendISO, rangeISO, weekdayISO 
 import { badRequest, notFound } from '../lib/errors.js';
 import { getAiClient } from './ai.js';
 import { getModel, getToday } from './settings.js';
-import { dayInc } from './revision.js';
+import {
+  dayInc,
+  practiceItem,
+  reviewItem,
+  solveItem,
+  syncActivePlanForItems,
+  unsolveItem,
+} from './revision.js';
 import { computeStreaks, topicsWithCounts, tracksWithCounts } from './stats.js';
 import {
   estimateReviewMinutes,
@@ -2019,28 +2026,92 @@ export async function updatePlanTaskStatus(taskId: string, status: 'todo' | 'don
   if (!updatedTask) throw notFound('Task not found');
   await plan.save();
 
+  const itemIds: string[] = (updatedTask.itemIds ?? []).map(String).filter((id: string) => Types.ObjectId.isValid(id));
+  const today = await getToday();
+
+  // Direction 1: Ticking a plan task as DONE automatically ticks/solves/reviews its items across Sheets,
+  // Revision Queue, Dashboard, Stats, and any other plan task referencing the same items!
   if (prevStatus !== 'done' && status === 'done') {
-    const today = await getToday();
-    if (updatedTask.type === 'solve' || updatedTask.type === 'theory') await dayInc(today, 'solved', 1);
-    else if (updatedTask.type === 'revise') await dayInc(today, 'reviewed', 1);
-    else if (updatedTask.type === 'aptitude') await dayInc(today, 'practiced', 1);
-    // Log planned duration into TimeLog for adherence tracking if >0
+    let syncedItems = 0;
+
+    if (itemIds.length > 0) {
+      const docs = await Item.find({ _id: { $in: itemIds } }).lean();
+      const docById = new Map(docs.map((d) => [String(d._id), d]));
+
+      for (const id of itemIds) {
+        const it = docById.get(id);
+        if (!it) continue;
+
+        if (updatedTask.type === 'solve' || updatedTask.type === 'theory') {
+          if (it.revisionStage === 0) {
+            await solveItem(id, today, { skipPlanSync: true }).catch(() => {});
+            syncedItems++;
+          }
+        } else if (updatedTask.type === 'revise') {
+          if (it.revisionStage >= 1 && it.revisionStage <= 3) {
+            await reviewItem(id, 'remembered', today, { skipPlanSync: true }).catch(() => {});
+            syncedItems++;
+          } else if (it.revisionStage === 0) {
+            await solveItem(id, today, { skipPlanSync: true }).catch(() => {});
+            syncedItems++;
+          }
+        } else if (updatedTask.type === 'aptitude') {
+          if (it.kind === 'aptitude-topic') {
+            const m = String(updatedTask.description ?? '').match(/\b(\d+)\b/);
+            const cnt = m ? Math.max(1, Math.min(50, Number(m[1]))) : 10;
+            const practiced = await practiceItem(id, cnt, today, { skipPlanSync: true }).catch(() => null);
+            if (
+              practiced &&
+              practiced.revisionStage === 0 &&
+              (practiced.practicedCount ?? 0) >= (practiced.targetCount ?? 20)
+            ) {
+              await solveItem(id, today, { skipPlanSync: true }).catch(() => {});
+            }
+            syncedItems++;
+          } else if (it.revisionStage === 0) {
+            await solveItem(id, today, { skipPlanSync: true }).catch(() => {});
+            syncedItems++;
+          }
+        }
+      }
+
+      // Sync any other plan tasks referencing these same items
+      await syncActivePlanForItems(itemIds, today).catch(() => {});
+    } else {
+      // Tasks without linked items (e.g. mock / general recall) still count toward today's activity
+      if (updatedTask.type === 'solve' || updatedTask.type === 'theory') await dayInc(today, 'solved', 1);
+      else if (updatedTask.type === 'revise') await dayInc(today, 'reviewed', 1);
+      else if (updatedTask.type === 'aptitude') await dayInc(today, 'practiced', 1);
+    }
+
+    // Log planned duration into TimeLog for adherence & velocity EMA tracking
     if (updatedTask.minutes > 0) {
       await recordTimeLog({
         date: today,
-        itemId: updatedTask.itemIds?.[0] ? String(updatedTask.itemIds[0]) : null,
+        itemId: itemIds[0] ?? null,
         trackKey: updatedTask.trackKey ?? 'dsa-a2z',
         kind: updatedTask.type === 'mock' ? 'focus' : updatedTask.type,
         minutes: updatedTask.minutes,
-        note: `Completed plan task: ${updatedTask.title || updatedTask.description.slice(0, 40)}`,
+        note: `Completed plan task (${syncedItems} synced): ${updatedTask.title || updatedTask.description.slice(0, 40)}`,
       }).catch(() => {});
+    }
+  } else if (prevStatus === 'done' && status === 'todo' && itemIds.length > 0) {
+    // Unticking a solve/theory task back to todo cleanly unticks freshly solved R1 items in Sheets too
+    if (updatedTask.type === 'solve' || updatedTask.type === 'theory') {
+      const docs = await Item.find({ _id: { $in: itemIds } }).lean();
+      for (const it of docs) {
+        if (it.revisionStage === 1 && (it.solveCount ?? 0) <= 1) {
+          await unsolveItem(String(it._id), today, { skipPlanSync: true }).catch(() => {});
+        }
+      }
+      await syncActivePlanForItems(itemIds, today).catch(() => {});
     }
   }
 
   return {
     ...updatedTask.toObject(),
     _id: String(updatedTask._id),
-    itemIds: (updatedTask.itemIds ?? []).map(String),
+    itemIds,
   };
 }
 
