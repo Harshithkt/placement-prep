@@ -494,6 +494,7 @@ export interface StudyPlan {
       _id: string;
       title: string;
       trackKey: string;
+      url?: string | null;
       status: ItemStatus;
       difficulty?: Difficulty | null;
       revisionStage?: number;

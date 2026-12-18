@@ -88,16 +88,16 @@ export async function runSeed(silent = false): Promise<{ tracks: SeedTrackReport
           { trackKey: t.key, title: itemSeed.title },
           {
             $set: {
+              topicId: topicDoc._id,
               subtopic: itemSeed.subtopic ?? null,
               order: itemOrder,
+              url: itemSeed.url ?? null,
+              platform: itemSeed.platform ?? null,
             },
             $setOnInsert: {
               trackKey: t.key,
-              topicId: topicDoc._id,
               kind: seed.itemKind,
               title: itemSeed.title,
-              url: itemSeed.url ?? null,
-              platform: itemSeed.platform ?? null,
               difficulty: itemSeed.difficulty ?? null,
               revisionStage: 0,
               nextReviewAt: null,

@@ -236,12 +236,12 @@ export async function hydratePlan(plan: any) {
   const [itemsArr, liveRevItems] = await Promise.all([
     idSet.size
       ? Item.find({ _id: { $in: [...idSet] } })
-          .select('title trackKey revisionStage nextReviewAt kind practicedCount targetCount difficulty')
+          .select('title trackKey url revisionStage nextReviewAt kind practicedCount targetCount difficulty')
           .lean()
       : Promise.resolve([] as any[]),
     plain.status === 'active'
       ? Item.find(liveRevQuery)
-          .select('title trackKey revisionStage nextReviewAt kind practicedCount targetCount difficulty')
+          .select('title trackKey url revisionStage nextReviewAt kind practicedCount targetCount difficulty')
           .sort({ nextReviewAt: 1, revisionStage: 1 })
           .lean()
       : Promise.resolve([] as any[]),
@@ -253,6 +253,7 @@ export async function hydratePlan(plan: any) {
       _id: string;
       title: string;
       trackKey: string;
+      url?: string | null;
       status: string;
       difficulty?: string | null;
       revisionStage?: number;
@@ -273,6 +274,7 @@ export async function hydratePlan(plan: any) {
       _id: String(it._id),
       title: it.title,
       trackKey: it.trackKey,
+      url: it.url ?? null,
       status,
       difficulty: it.difficulty ?? null,
       revisionStage: it.revisionStage ?? 0,
@@ -779,13 +781,27 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
   // Maintain remaining queues; dynamically pick unlocked topics first!
   const dsaPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'dsa-a2z' && i.revisionStage === 0));
   const sqlPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'sql-50' && i.revisionStage === 0));
-  const theoryPool = eligibleItems
-    .filter((i) => i.kind === 'theory-question' && i.revisionStage === 0)
-    .sort((a, b) => {
-      const sDiff = itemScore(b) - itemScore(a);
-      if (Math.abs(sDiff) > 0.25) return sDiff;
-      return (a.order ?? 0) - (b.order ?? 0);
-    });
+
+  // Keep per-track ordered theory queues (CN, DBMS, OS, OOPS) so Gate Smashers lectures always progress
+  // cleanly in Lec-1 -> Lec-2 -> Lec-3 curriculum order while interleaving subjects day-by-day!
+  const theoryTracksOrder = allTracks.filter((t) => t.kind === 'theory' && includedSet.has(t.key)).map((t) => t.key);
+  const theoryQueues = new Map<string, any[]>();
+  for (const tk of theoryTracksOrder) {
+    const q = eligibleItems
+      .filter((i) => i.kind === 'theory-question' && i.trackKey === tk && i.revisionStage === 0)
+      .sort((a, b) => {
+        const aT = topicById.get(String(a.topicId));
+        const bT = topicById.get(String(b.topicId));
+        if ((aT?.order ?? 999) !== (bT?.order ?? 999)) return (aT?.order ?? 999) - (bT?.order ?? 999);
+        return (a.order ?? 0) - (b.order ?? 0);
+      });
+    if (q.length > 0) theoryQueues.set(tk, q);
+  }
+  const activeTheoryKeys = () => theoryTracksOrder.filter((tk) => (theoryQueues.get(tk)?.length ?? 0) > 0);
+  const remainingTheoryCount = () =>
+    [...theoryQueues.values()].reduce((sum, q) => sum + q.length, 0);
+  let theoryRR = 0;
+
   const aptPool = eligibleItems
     .filter((i) => i.kind === 'aptitude-topic' && i.revisionStage === 0)
     .sort((a, b) => {
@@ -801,11 +817,10 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
   const codingOverride =
     ((weightOverrides['dsa-a2z'] ?? 1) + (weightOverrides['sql-50'] ?? 1)) / 2;
   const theoryOverride =
-    ['cs-os', 'cs-dbms', 'cs-cn', 'cs-oops'].reduce((s, k) => s + (weightOverrides[k] ?? 1), 0) / 4;
+    ['os', 'dbms', 'cn', 'oops'].reduce((s, k) => s + (weightOverrides[k] ?? 1), 0) / 4;
   const aptOverride =
     ['apt-quant', 'apt-logical', 'apt-verbal'].reduce((s, k) => s + (weightOverrides[k] ?? 1), 0) / 3;
 
-  let theoryIdx = 0;
   let aptIdx = 0;
   let aptCoveredCount = 0;
 
@@ -925,11 +940,11 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
   const hasRemainingWork = () =>
     dsaPool.length > 0 ||
     sqlPool.length > 0 ||
-    theoryIdx < theoryPool.length ||
+    remainingTheoryCount() > 0 ||
     (aptPool.length > 0 && aptCoveredCount < aptPool.length);
 
-  // Max horizon: up to 480 days in full-extend mode (accommodates 30% revision split + 100% of all 754 items)
-  const maxDays = coverageMode === 'full-extend' ? 480 : baseDates.length;
+  // Max horizon: up to 650 days in full-extend mode (accommodates 30% revision split + 100% of all 939 items)
+  const maxDays = coverageMode === 'full-extend' ? 650 : baseDates.length;
 
   for (let i = 0; i < maxDays; i++) {
     // In full-extend mode, stop once we've passed the user's targetDate AND scheduled 100% of selected items!
@@ -1035,7 +1050,7 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
 
     // Dynamically re-normalize weights TODAY across ONLY pools that still have remaining items!
     const hasCodingNow = dsaPool.length > 0 || sqlPool.length > 0;
-    const hasTheoryNow = theoryIdx < theoryPool.length;
+    const hasTheoryNow = remainingTheoryCount() > 0;
     const hasAptNow = aptPool.length > 0 && (coverageMode === 'partial' || aptCoveredCount < aptPool.length * 2);
 
     const rCod = hasCodingNow ? baseW.coding * codingOverride : 0;
@@ -1150,40 +1165,51 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
       }
     }
 
-    // 3. CS FUNDAMENTALS / THEORY BLOCK
+    // 3. CS FUNDAMENTALS / THEORY BLOCK (Sequential Gate Smashers lectures / OOPS Qs per subject, round-robin)
     const theoryBudget = Math.min(remaining, Math.floor(budgetBase * wTheToday));
+    const remTheoryTotal = remainingTheoryCount();
     const needTheoryMin =
-      coverageMode === 'full-deadline' && theoryIdx < theoryPool.length
-        ? Math.ceil((theoryPool.length - theoryIdx) / studyDaysLeft)
+      coverageMode === 'full-deadline' && remTheoryTotal > 0
+        ? Math.ceil(remTheoryTotal / studyDaysLeft)
         : 0;
-    if ((theoryBudget >= 12 || needTheoryMin > 0) && theoryIdx < theoryPool.length) {
-      const firstTrack = theoryPool[theoryIdx].trackKey;
-      const firstTopicId = String(theoryPool[theoryIdx].topicId);
+    const availTheoryTracks = activeTheoryKeys();
+    if ((theoryBudget >= 12 || needTheoryMin > 0) && availTheoryTracks.length > 0) {
+      const chosenTrack = availTheoryTracks[theoryRR % availTheoryTracks.length];
+      theoryRR += 1;
+      const queue = theoryQueues.get(chosenTrack)!;
+      const firstTopicId = String(queue[0].topicId);
       const picked: any[] = [];
       let usedMin = 0;
       const capN = Math.max(4, needTheoryMin);
-      while (theoryIdx < theoryPool.length && picked.length < capN) {
-        const cand = theoryPool[theoryIdx];
-        if (picked.length > 0 && cand.trackKey !== firstTrack && picked.length >= Math.max(1, needTheoryMin)) break;
+      while (queue.length > 0 && picked.length < capN) {
+        const cand = queue[0];
+        // Prefer keeping a daily block inside one topic unless full-deadline requires spilling into next topic
+        if (picked.length > 0 && String(cand.topicId) !== firstTopicId && picked.length >= Math.max(1, needTheoryMin)) break;
         const est = estimateSolveMinutes(vel, cand.trackKey, cand.difficulty);
         if (picked.length >= Math.max(1, needTheoryMin) && usedMin + est > theoryBudget) break;
-        picked.push(theoryPool[theoryIdx++]);
+        picked.push(queue.shift()!);
         usedMin += est;
       }
       if (picked.length > 0) {
-        const trackLabel = trackByKey.get(firstTrack)?.name.replace(' Interview Prep', '') ?? firstTrack.toUpperCase();
+        const trackLabel =
+          trackByKey.get(chosenTrack)?.name.replace(/ Interview Prep| \(Gate Smashers\)/g, '') ?? chosenTrack.toUpperCase();
         const topicName = topicById.get(firstTopicId)?.name ?? trackLabel;
+        const hasVideo = picked.some((p) => typeof p.url === 'string' && p.url.includes('youtube.com'));
         recordTopic(weekNum, `${trackLabel}: ${topicName}`);
         const mins = coverageMode === 'full-deadline' ? Math.max(10, usedMin) : Math.min(remaining, Math.max(10, usedMin));
         dayTasks.push({
           date: d,
           type: 'theory',
-          title: `${trackLabel} · ${topicName} (${picked.length} Qs)`,
-          trackKey: firstTrack,
+          title: `${trackLabel} · ${topicName} (${picked.length} ${hasVideo ? (picked.length === 1 ? 'lec' : 'lecs') : 'Qs'})`,
+          trackKey: chosenTrack,
           topicName,
-          description: `Prepare crisp 2-min answers: ${picked.slice(0, 2).map((p) => p.title).join('; ')}${picked.length > 2 ? ` (+${picked.length - 2})` : ''}.`,
-          tip: 'Explain out loud with one real system example and note key tradeoffs.',
-          whyToday: `Interleaved ${trackLabel} recall keeps core CS fundamentals interview-ready.`,
+          description: hasVideo
+            ? `Watch & take notes: ${picked.slice(0, 2).map((p) => p.title).join('; ')}${picked.length > 2 ? ` (+${picked.length - 2})` : ''}.`
+            : `Prepare crisp 2-min answers: ${picked.slice(0, 2).map((p) => p.title).join('; ')}${picked.length > 2 ? ` (+${picked.length - 2})` : ''}.`,
+          tip: hasVideo
+            ? 'Watch at 1.25×–1.5×, pause to jot a 1-line gotcha, and tick Done to enter the 3/7/30 revision cycle.'
+            : 'Explain out loud with one real system example and note key tradeoffs.',
+          whyToday: `Sequential ${trackLabel} lectures keep core CS fundamentals interview-ready.`,
           energySlot: 'standard',
           missedCount: 0,
           priorityBoost: 1,

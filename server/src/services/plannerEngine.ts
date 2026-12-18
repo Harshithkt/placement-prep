@@ -25,6 +25,10 @@ export type VelDifficulty = 'basic' | 'core' | 'pro' | 'default';
 export const DEFAULT_MINUTES: Record<string, Record<VelDifficulty, number>> = {
   'dsa-a2z': { basic: 15, core: 25, pro: 42, default: 25 },
   'sql-50': { basic: 10, core: 18, pro: 30, default: 18 },
+  os: { basic: 12, core: 15, pro: 20, default: 14 },
+  dbms: { basic: 12, core: 15, pro: 20, default: 14 },
+  cn: { basic: 12, core: 15, pro: 20, default: 14 },
+  oops: { basic: 10, core: 14, pro: 18, default: 13 },
   'cs-os': { basic: 12, core: 15, pro: 20, default: 14 },
   'cs-dbms': { basic: 12, core: 15, pro: 20, default: 14 },
   'cs-cn': { basic: 12, core: 15, pro: 20, default: 14 },

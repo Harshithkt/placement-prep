@@ -282,8 +282,8 @@ describe('API integration: seeds, import, planner fallback, backup/restore', () 
 
     const first = await runSeed(true);
     expect(first.tracks.length).toBe(9);
-    expect(first.totalItems).toBe(754);
-    expect(first.totalInserted).toBe(754);
+    expect(first.totalItems).toBe(939);
+    expect(first.totalInserted).toBe(939);
 
     const second = await runSeed(true);
     expect(second.totalInserted).toBe(0);
@@ -356,12 +356,12 @@ describe('API integration: seeds, import, planner fallback, backup/restore', () 
 
     // Backup -> wipe -> restore round-trip
     const backup = await agent.get('/api/backup').expect(200);
-    expect(backup.body.data.items.length).toBe(755);
+    expect(backup.body.data.items.length).toBe(940);
 
     await Item.deleteMany({});
     expect(await Item.countDocuments()).toBe(0);
 
     await agent.post('/api/restore').send(backup.body).expect(200);
-    expect(await Item.countDocuments()).toBe(755);
+    expect(await Item.countDocuments()).toBe(940);
   }, 30_000);
 });

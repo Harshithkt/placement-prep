@@ -4,6 +4,7 @@ import {
   Brain,
   Check,
   Code2,
+  ExternalLink,
   FastForward,
   Lightbulb,
   RotateCw,
@@ -192,31 +193,44 @@ export function DayCard({
                         if (!it) return null;
                         const itemDone = it.status === 'solved' || it.status === 'mastered';
                         const isLiveDueItem = t.type === 'revise' && liveSet.has(id);
+                        const isYoutube = Boolean(it.url && it.url.includes('youtube.com'));
                         return (
-                          <Link
-                            key={id}
-                            to={
-                              isLiveDueItem
-                                ? `/revision`
-                                : it.trackKey === 'dsa-a2z' || it.trackKey === 'sql-50'
-                                  ? `/solve/${id}`
-                                  : `/tracks/${it.trackKey}?item=${id}`
-                            }
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] transition ${
-                              isLiveDueItem
-                                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:border-amber-500'
-                                : itemDone
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
-                                  : 'border-line bg-card text-fg/85 hover:border-primary/50 hover:text-primary'
-                            }`}
-                          >
-                            {isLiveDueItem ? (
-                              <span className="font-mono text-[9px] font-bold">R{it.revisionStage ?? 1}</span>
-                            ) : (
-                              itemDone && <Check className="h-2.5 w-2.5" />
+                          <span key={id} className="inline-flex items-center gap-0.5">
+                            <Link
+                              to={
+                                isLiveDueItem
+                                  ? `/revision`
+                                  : it.trackKey === 'dsa-a2z' || it.trackKey === 'sql-50'
+                                    ? `/solve/${id}`
+                                    : `/tracks/${it.trackKey}?item=${id}`
+                              }
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] transition ${
+                                isLiveDueItem
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900 hover:border-amber-500'
+                                  : itemDone
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+                                    : 'border-line bg-card text-fg/85 hover:border-primary/50 hover:text-primary'
+                              }`}
+                            >
+                              {isLiveDueItem ? (
+                                <span className="font-mono text-[9px] font-bold">R{it.revisionStage ?? 1}</span>
+                              ) : (
+                                itemDone && <Check className="h-2.5 w-2.5" />
+                              )}
+                              {it.title}
+                            </Link>
+                            {isYoutube && it.url && (
+                              <a
+                                href={it.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Watch on YouTube"
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-line bg-card text-muted hover:border-primary/50 hover:text-primary"
+                              >
+                                <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
                             )}
-                            {it.title}
-                          </Link>
+                          </span>
                         );
                       })}
                     </div>
