@@ -435,6 +435,7 @@ export interface PlanWizard {
   fillFactor?: number;
   revisionSharePct?: number;
   coverageMode?: CoverageMode;
+  parallelDsaFromTrees?: boolean;
 }
 
 export interface PlanWeek {

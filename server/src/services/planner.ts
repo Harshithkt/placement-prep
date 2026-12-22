@@ -61,6 +61,7 @@ export const wizardSchema = z.object({
   fillFactor: z.number().min(0.5).max(1).default(0.75),
   revisionSharePct: z.number().min(0).max(60).default(30),
   coverageMode: z.enum(COVERAGE_MODES).default('full-extend'),
+  parallelDsaFromTrees: z.boolean().default(false),
 });
 
 export type WizardInput = z.infer<typeof wizardSchema>;
@@ -782,7 +783,19 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
     });
 
   // Maintain remaining queues; DSA strictly preserves TUF sheet order!
-  const dsaPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'dsa-a2z' && i.revisionStage === 0), true);
+  // Optional parallel mode splits DSA into two concurrent streams:
+  //   Stream 1: Sorting/Arrays → Stack/Queues (linear & core patterns)
+  //   Stream 2: Binary Trees → BST → Heaps → Graphs → DP → Tries → Strings Adv → Maths
+  const dsaAllSorted = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'dsa-a2z' && i.revisionStage === 0), true);
+  const treesTopic = topics.find((t) => t.trackKey === 'dsa-a2z' && t.name === 'Binary Trees');
+  const treesSplitOrder = treesTopic?.order ?? 12;
+  const useParallelDsa = Boolean(wizard.parallelDsaFromTrees);
+  const dsaFrontPool = useParallelDsa
+    ? dsaAllSorted.filter((i) => (topicById.get(String(i.topicId))?.order ?? 999) < treesSplitOrder)
+    : dsaAllSorted;
+  const dsaTreePool = useParallelDsa
+    ? dsaAllSorted.filter((i) => (topicById.get(String(i.topicId))?.order ?? 999) >= treesSplitOrder)
+    : [];
   const sqlPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'sql-50' && i.revisionStage === 0), false);
 
   // Keep per-track ordered theory queues (CN, DBMS, OS, OOPS) so Gate Smashers lectures always progress
@@ -965,7 +978,8 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
   };
 
   const hasRemainingWork = () =>
-    dsaPool.length > 0 ||
+    dsaFrontPool.length > 0 ||
+    dsaTreePool.length > 0 ||
     sqlPool.length > 0 ||
     remainingTheoryCount() > 0 ||
     (aptPool.length > 0 && aptCoveredCount < aptPool.length);
@@ -1076,7 +1090,8 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
     }
 
     // Dynamically re-normalize weights TODAY across ONLY pools that still have remaining items!
-    const hasCodingNow = dsaPool.length > 0 || sqlPool.length > 0;
+    const totalDsaRem = dsaFrontPool.length + dsaTreePool.length;
+    const hasCodingNow = totalDsaRem > 0 || sqlPool.length > 0;
     const hasTheoryNow = remainingTheoryCount() > 0;
     const hasAptNow = aptPool.length > 0 && (coverageMode === 'partial' || aptCoveredCount < aptPool.length * 2);
 
@@ -1090,20 +1105,24 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
 
     const budgetBase = remaining;
 
-    // 2. CODING BLOCK(S) — BOTH DSA A2Z & SQL 50 progress steadily until 100% covered!
+    // 2. CODING BLOCK(S) — BOTH DSA A2Z (single or parallel Arrays + Trees streams) & SQL 50 progress steadily until 100% covered!
     const codingBudget = Math.floor(budgetBase * wCodToday);
-    const needDsaMin = coverageMode === 'full-deadline' && dsaPool.length > 0 ? Math.ceil(dsaPool.length / studyDaysLeft) : 0;
+    const needFrontMin = coverageMode === 'full-deadline' && dsaFrontPool.length > 0 ? Math.ceil(dsaFrontPool.length / studyDaysLeft) : 0;
+    const needTreeMin = coverageMode === 'full-deadline' && dsaTreePool.length > 0 ? Math.ceil(dsaTreePool.length / studyDaysLeft) : 0;
+    const needDsaMin = needFrontMin + needTreeMin;
     const needSqlMin = coverageMode === 'full-deadline' && sqlPool.length > 0 ? Math.ceil(sqlPool.length / studyDaysLeft) : 0;
 
     if (hasCodingNow && (codingBudget >= 15 || needDsaMin > 0 || needSqlMin > 0)) {
-      const hasDsa = dsaPool.length > 0;
+      const hasFront = dsaFrontPool.length > 0;
+      const hasTree = dsaTreePool.length > 0;
+      const hasDsa = hasFront || hasTree;
       const hasSql = sqlPool.length > 0;
 
       // Split coding budget proportionally to remaining DSA vs SQL work so BOTH finish together
       let sqlBudget = 0;
       let dsaBudget = 0;
       if (hasDsa && hasSql) {
-        const sqlRatio = Math.max(0.22, Math.min(0.45, sqlPool.length / (dsaPool.length + sqlPool.length) * 1.25));
+        const sqlRatio = Math.max(0.18, Math.min(0.4, (sqlPool.length / (totalDsaRem + sqlPool.length)) * 1.2));
         sqlBudget = Math.max(15, Math.floor(codingBudget * sqlRatio));
         dsaBudget = Math.max(15, codingBudget - sqlBudget);
       } else if (hasDsa) {
@@ -1112,50 +1131,72 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
         sqlBudget = codingBudget;
       }
 
-      if (hasDsa && (dsaBudget >= 15 || needDsaMin > 0)) {
-        const maxDsaCap = coverageMode === 'full-deadline' ? Math.max(6, needDsaMin) : 6;
+      // Helper to schedule one DSA stream (either single-stream, Stream 1 Arrays/Linear, or Stream 2 Trees+)
+      const scheduleDsaStream = (
+        pool: any[],
+        budget: number,
+        needMin: number,
+        streamTag: string | null,
+        slot: 'peak' | 'standard',
+      ) => {
+        if (pool.length === 0 || (budget < 15 && needMin <= 0)) return;
+        const maxCap = coverageMode === 'full-deadline' ? Math.max(4, needMin) : useParallelDsa ? 4 : 6;
         const { picked, usedMin } = pickCodingBatch(
-          dsaPool,
+          pool,
           'dsa-a2z',
-          Math.max(15, Math.min(remaining, dsaBudget)),
+          Math.max(15, Math.min(remaining || budget, budget)),
           maxHardLeft,
-          needDsaMin,
-          maxDsaCap,
+          needMin,
+          maxCap,
         );
-        if (picked.length > 0) {
-          const firstTopicId = String(picked[0].topicId);
-          const topicName = topicById.get(firstTopicId)?.name ?? 'DSA';
-          const subs = [...new Set(picked.map((p) => p.subtopic).filter(Boolean))] as string[];
-          const subLabel = subs.length === 1 ? ` · ${subs[0]}` : '';
-          const weak = weaknessMap.get(firstTopicId);
-          const boosted = picked.find((p) => opts.boostedItemIds?.has(String(p._id)));
-          const missInfo = boosted ? opts.boostedItemIds?.get(String(boosted._id)) : undefined;
-          recordTopic(weekNum, topicName);
+        if (picked.length === 0) return;
+        const firstTopicId = String(picked[0].topicId);
+        const topicName = topicById.get(firstTopicId)?.name ?? 'DSA';
+        const subs = [...new Set(picked.map((p) => p.subtopic).filter(Boolean))] as string[];
+        const subLabel = subs.length === 1 ? ` · ${subs[0]}` : '';
+        const weak = weaknessMap.get(firstTopicId);
+        const boosted = picked.find((p) => opts.boostedItemIds?.has(String(p._id)));
+        const missInfo = boosted ? opts.boostedItemIds?.get(String(boosted._id)) : undefined;
+        recordTopic(weekNum, topicName);
 
-          dayTasks.push({
-            date: d,
-            type: 'solve',
-            title: `DSA · ${topicName}${subLabel} (${picked.length})`,
-            trackKey: 'dsa-a2z',
-            topicName,
-            description: `Solve ${picked.map((p) => p.title).join(', ')} in the Solve Workbench (~${Math.round(usedMin / picked.length)}m/prob).`,
-            tip: `Capture a 1-line gotcha for each problem so R1/R2 review takes under 2 minutes.`,
-            whyToday: missInfo
-              ? `Priority boosted ×${missInfo.boost} after being missed yesterday — finish today to avoid backlog.`
-              : weak && weak.forgotRate >= 0.25
-                ? `${topicName} has a ${Math.round(weak.forgotRate * 100)}% forgot rate — prioritized in your peak energy slot.`
+        const prefix = streamTag ? `DSA (${streamTag})` : 'DSA';
+        dayTasks.push({
+          date: d,
+          type: 'solve',
+          title: `${prefix} · ${topicName}${subLabel} (${picked.length})`,
+          trackKey: 'dsa-a2z',
+          topicName,
+          description: `Solve ${picked.map((p) => p.title).join(', ')} in the Solve Workbench (~${Math.round(usedMin / picked.length)}m/prob).`,
+          tip: `Capture a 1-line gotcha for each problem so R1/R2 review takes under 2 minutes.`,
+          whyToday: missInfo
+            ? `Priority boosted ×${missInfo.boost} after being missed yesterday — finish today to avoid backlog.`
+            : weak && weak.forgotRate >= 0.25
+              ? `${topicName} has a ${Math.round(weak.forgotRate * 100)}% forgot rate — prioritized in your peak energy slot.`
+              : streamTag
+                ? `Parallel ${streamTag} stream in exact Striver A2Z sheet order (~${Math.round(usedMin / picked.length)}m avg).`
                 : `Peak-focus DSA block in exact Striver A2Z sheet order (~${Math.round(usedMin / picked.length)}m avg).`,
-            energySlot: 'peak',
-            missedCount: missInfo?.missedCount ?? 0,
-            priorityBoost: missInfo?.boost ?? 1,
-            isMinimumViable: false,
-            itemIds: picked.map((x) => String(x._id)),
-            minutes: usedMin,
-            status: 'todo',
-          });
-          enqueueForwardRevisions(d, picked);
-          remaining = Math.max(0, remaining - usedMin);
-        }
+          energySlot: slot,
+          missedCount: missInfo?.missedCount ?? 0,
+          priorityBoost: missInfo?.boost ?? 1,
+          isMinimumViable: false,
+          itemIds: picked.map((x) => String(x._id)),
+          minutes: usedMin,
+          status: 'todo',
+        });
+        enqueueForwardRevisions(d, picked);
+        remaining = Math.max(0, remaining - usedMin);
+      };
+
+      if (hasFront && hasTree) {
+        const frontRatio = Math.max(0.35, Math.min(0.65, dsaFrontPool.length / totalDsaRem));
+        const frontBudget = Math.max(15, Math.floor(dsaBudget * frontRatio));
+        const treeBudget = Math.max(15, dsaBudget - frontBudget);
+        scheduleDsaStream(dsaFrontPool, frontBudget, needFrontMin, 'Stream 1 · Core', 'peak');
+        scheduleDsaStream(dsaTreePool, treeBudget, needTreeMin, 'Stream 2 · Trees+', 'peak');
+      } else if (hasFront) {
+        scheduleDsaStream(dsaFrontPool, dsaBudget, needFrontMin, useParallelDsa ? 'Stream 1 · Core' : null, 'peak');
+      } else if (hasTree) {
+        scheduleDsaStream(dsaTreePool, dsaBudget, needTreeMin, 'Stream 2 · Trees+', 'peak');
       }
 
       if (hasSql && (sqlBudget >= 12 || needSqlMin > 0) && (remaining >= 12 || needSqlMin > 0)) {

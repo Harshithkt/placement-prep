@@ -219,6 +219,7 @@ const studyPlanSchema = new Schema({
     fillFactor: { type: Number, default: 0.75 },
     revisionSharePct: { type: Number, default: 30 },
     coverageMode: { type: String, enum: ['full-extend', 'full-deadline', 'partial'], default: 'full-extend' },
+    parallelDsaFromTrees: { type: Boolean, default: false },
   },
   weeks: [
     {

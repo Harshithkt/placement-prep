@@ -135,6 +135,7 @@ export function PlanWizard({
   const [revisionSharePct, setRevisionSharePct] = useState(30);
   const [crunchMode, setCrunchMode] = useState(false);
   const [interviewDate, setInterviewDate] = useState('');
+  const [parallelDsaFromTrees, setParallelDsaFromTrees] = useState(false);
 
   const toggleTrack = (key: string) => {
     setIncludedTracks((prev) => {
@@ -248,6 +249,7 @@ export function PlanWizard({
       crunchMode,
       interviewDate: interviewDate || null,
       coverageMode,
+      parallelDsaFromTrees,
     });
   };
 
@@ -806,6 +808,25 @@ export function PlanWizard({
               />
             </div>
           </div>
+
+          {includedTracks.has('dsa-a2z') && (
+            <div className="rounded-xl border border-line bg-app p-3.5">
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={parallelDsaFromTrees}
+                  onChange={(e) => setParallelDsaFromTrees(e.target.checked)}
+                  className="mt-0.5 accent-[#E85A2A]"
+                />
+                <div>
+                  <div className="text-sm font-medium">Run two parallel DSA streams (Arrays + Binary Trees → DP)</div>
+                  <div className="text-xs text-muted">
+                    Schedule Stream 1 (Sorting/Arrays → Stack/Queues) and Stream 2 (Binary Trees → BST → Heaps → Graphs → DP) side-by-side in exact TUF order.
+                  </div>
+                </div>
+              </label>
+            </div>
+          )}
 
           <div className="rounded-xl border border-line bg-app p-3.5 space-y-2.5">
             <label className="flex cursor-pointer items-start gap-3">
