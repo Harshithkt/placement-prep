@@ -93,12 +93,12 @@ export async function runSeed(silent = false): Promise<{ tracks: SeedTrackReport
               order: itemOrder,
               url: itemSeed.url ?? null,
               platform: itemSeed.platform ?? null,
+              difficulty: itemSeed.difficulty ?? null,
             },
             $setOnInsert: {
               trackKey: t.key,
               kind: seed.itemKind,
               title: itemSeed.title,
-              difficulty: itemSeed.difficulty ?? null,
               revisionStage: 0,
               nextReviewAt: null,
               lastActionAt: null,

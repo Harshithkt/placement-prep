@@ -293,7 +293,7 @@ describe('API integration: seeds, import, planner fallback, backup/restore', () 
     expect(tracksRes.body.length).toBe(9);
 
     // Bulk import preview + commit
-    const bulkText = `Title | URL | Difficulty | Topic\nCustom Problem A | https://leetcode.com/problems/two-sum | Easy | Arrays\nMerge Sort | | Medium | Sorting\n`;
+    const bulkText = `Title | URL | Difficulty | Topic\nCustom Problem A | https://leetcode.com/problems/two-sum | Easy | Arrays\nMerge Sorting | | Medium | Sorting\n`;
     const prev = await agent.post('/api/import/preview').send({ trackKey: 'dsa-a2z', text: bulkText }).expect(200);
     expect(prev.body.rows.length).toBe(2);
     expect(prev.body.rows[1].duplicate).toBe(true);

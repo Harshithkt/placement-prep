@@ -765,22 +765,25 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
     return weakMult * prioMult * trackMult * missMult;
   };
 
-  // Order coding items cleanly by topic curriculum order + difficulty within each topic
-  const sortWithinTrack = (list: any[]) =>
+  // Order coding items cleanly. For DSA A2Z, ALWAYS preserve exact official TUF sheet order
+  // (topic.order then item.order) without reshuffling by difficulty!
+  const sortWithinTrack = (list: any[], strictSheetOrder = false) =>
     list.sort((a, b) => {
       const aT = topicById.get(String(a.topicId));
       const bT = topicById.get(String(b.topicId));
       if ((aT?.order ?? 999) !== (bT?.order ?? 999)) return (aT?.order ?? 999) - (bT?.order ?? 999);
-      const rank = difficultyRank(wizard.levels[a.trackKey], crunchActive);
-      const ra = rank[a.difficulty ?? 'core'] ?? 2;
-      const rb = rank[b.difficulty ?? 'core'] ?? 2;
-      if (ra !== rb) return ra - rb;
+      if (!strictSheetOrder) {
+        const rank = difficultyRank(wizard.levels[a.trackKey], crunchActive);
+        const ra = rank[a.difficulty ?? 'core'] ?? 2;
+        const rb = rank[b.difficulty ?? 'core'] ?? 2;
+        if (ra !== rb) return ra - rb;
+      }
       return (a.order ?? 0) - (b.order ?? 0);
     });
 
-  // Maintain remaining queues; dynamically pick unlocked topics first!
-  const dsaPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'dsa-a2z' && i.revisionStage === 0));
-  const sqlPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'sql-50' && i.revisionStage === 0));
+  // Maintain remaining queues; DSA strictly preserves TUF sheet order!
+  const dsaPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'dsa-a2z' && i.revisionStage === 0), true);
+  const sqlPool = sortWithinTrack(eligibleItems.filter((i) => i.trackKey === 'sql-50' && i.revisionStage === 0), false);
 
   // Keep per-track ordered theory queues (CN, DBMS, OS, OOPS) so Gate Smashers lectures always progress
   // cleanly in Lec-1 -> Lec-2 -> Lec-3 curriculum order while interleaving subjects day-by-day!
@@ -835,7 +838,8 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
     weekTopics.set(weekNum, set);
   };
 
-  // Pick a coherent batch from a mutable coding pool (dsaPool or sqlPool) respecting dynamic prerequisites!
+  // Pick a coherent batch from a mutable coding pool (dsaPool or sqlPool).
+  // For DSA A2Z, strictly consume from the front in exact TUF sheet order (never skip or reorder problems).
   const pickCodingBatch = (
     pool: any[],
     trackKey: 'dsa-a2z' | 'sql-50',
@@ -845,6 +849,29 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
     maxItemsCap: number,
   ) => {
     if (pool.length === 0) return { picked: [] as any[], usedMin: 0 };
+
+    if (trackKey === 'dsa-a2z') {
+      const picked: any[] = [];
+      let usedMin = 0;
+      const firstTopicId = String(pool[0].topicId);
+      while (pool.length > 0 && picked.length < maxItemsCap) {
+        const cand = pool[0];
+        const mustTakeMore = picked.length < minItemsTarget;
+        // Keep a single daily block within the same topic unless full-deadline needs more items
+        if (picked.length > 0 && String(cand.topicId) !== firstTopicId && !mustTakeMore) break;
+        const est = estimateSolveMinutes(vel, trackKey, cand.difficulty);
+        if (!mustTakeMore && picked.length > 0 && usedMin + est > budgetMin) break;
+        pool.shift();
+        picked.push(cand);
+        markSimulatedScheduled(cand);
+        usedMin += est;
+      }
+      const mins =
+        minItemsTarget > 0 && coverageMode === 'full-deadline'
+          ? Math.max(10, usedMin)
+          : Math.min(budgetMin, Math.max(10, usedMin));
+      return { picked, usedMin: mins };
+    }
 
     // Choose best currently unlocked topic (highest weakness/priority score, then earliest curriculum order)
     let chosenIdx = -1;
@@ -1098,6 +1125,8 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
         if (picked.length > 0) {
           const firstTopicId = String(picked[0].topicId);
           const topicName = topicById.get(firstTopicId)?.name ?? 'DSA';
+          const subs = [...new Set(picked.map((p) => p.subtopic).filter(Boolean))] as string[];
+          const subLabel = subs.length === 1 ? ` · ${subs[0]}` : '';
           const weak = weaknessMap.get(firstTopicId);
           const boosted = picked.find((p) => opts.boostedItemIds?.has(String(p._id)));
           const missInfo = boosted ? opts.boostedItemIds?.get(String(boosted._id)) : undefined;
@@ -1106,7 +1135,7 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
           dayTasks.push({
             date: d,
             type: 'solve',
-            title: `DSA · ${topicName} (${picked.length})`,
+            title: `DSA · ${topicName}${subLabel} (${picked.length})`,
             trackKey: 'dsa-a2z',
             topicName,
             description: `Solve ${picked.map((p) => p.title).join(', ')} in the Solve Workbench (~${Math.round(usedMin / picked.length)}m/prob).`,
@@ -1115,7 +1144,7 @@ async function buildDeterministicSchedule(opts: DeterministicBuildOpts) {
               ? `Priority boosted ×${missInfo.boost} after being missed yesterday — finish today to avoid backlog.`
               : weak && weak.forgotRate >= 0.25
                 ? `${topicName} has a ${Math.round(weak.forgotRate * 100)}% forgot rate — prioritized in your peak energy slot.`
-                : `Peak-focus DSA block following prerequisite order (${Math.round(usedMin / picked.length)}m avg).`,
+                : `Peak-focus DSA block in exact Striver A2Z sheet order (~${Math.round(usedMin / picked.length)}m avg).`,
             energySlot: 'peak',
             missedCount: missInfo?.missedCount ?? 0,
             priorityBoost: missInfo?.boost ?? 1,
